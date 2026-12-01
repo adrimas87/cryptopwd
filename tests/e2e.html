@@ -593,7 +593,7 @@ try {
   await waitFor(() => titles().join() === 'Ord-Alfa', 'Ord-Alfa in Archivio › Vecchie');
   ok('17. password spostata in Archivio › Vecchie', true);
 
-  // 18. Carte (da sole e dentro una voce password) + ricerca globale
+  // 18. Carte (da sole e dentro una voce password) + ricerca nel soggetto/categoria selezionati
   const cardBoxes = () => [...$('e-cards').querySelectorAll('.card-edit')];
   const fillCard = (box, v) => { for (const [k, x] of Object.entries(v)) { const n = box.querySelector('.c-' + k); n.value = x; n.dispatchEvent(new Event('blur')); } };
   chipBtn('subj-chips', 'Tutti').click();
@@ -605,10 +605,13 @@ try {
   ok('18. scadenza e numero formattati', cardBoxes()[0].querySelector('.c-exp').value === '09/30' && cardBoxes()[0].querySelector('.c-num').value === '4111 1111 1111 1111');
   $('form-edit').requestSubmit();
   await waitFor(() => !$('dlg-edit').open, 'carta salvata');
-  chipBtn('subj-chips', 'Archivio').click(); // la carta non è in Archivio: la ricerca deve trovarla lo stesso
+  chipBtn('subj-chips', 'Archivio').click(); // la carta non è in Archivio
   fill('search', '4111 1111');
-  await waitFor(() => titles().join() === 'Visa Test', 'ricerca per numero carta (con spazi, anche fuori dal filtro)');
-  ok('18. ricerca numero carta ovunque', true);
+  await waitFor(() => titles().length === 0, 'ricerca limitata al soggetto Archivio');
+  ok('18. ricerca limitata al soggetto', $('empty').textContent === 'Nessun risultato in questa sezione.');
+  chipBtn('subj-chips', 'Tutti').click();
+  await waitFor(() => titles().join() === 'Visa Test', 'ricerca per numero carta (con spazi) su Tutti');
+  ok('18. cambio soggetto: testo di ricerca mantenuto', $('search').value === '4111 1111');
   ok('18. elenco mostra solo ultime 4 cifre', [...d().querySelectorAll('#list .item-sub')].map((n) => n.textContent).join() === 'Visa •••• 1111 · 09/30');
   d().querySelector('#list .item-main').click();
   await waitFor(() => $('dlg-detail').open, 'dettaglio carta');
@@ -658,6 +661,16 @@ try {
   fill('search', 'archivio vecchie');
   await waitFor(() => titles().join() === 'Ord-Alfa', 'ricerca per nome di soggetto e categoria');
   ok('18. ricerca per soggetto/categoria', true);
+  chipBtn('subj-chips', 'Archivio').click();
+  fill('search', 'ord-alfa');
+  chipBtn('cat-chips', 'Vecchie').click();
+  await waitFor(() => titles().join() === 'Ord-Alfa', 'ricerca nella categoria');
+  fill('search', 'visa');
+  await waitFor(() => titles().length === 0, 'ricerca limitata alla categoria');
+  chipBtn('cat-chips', 'Tutte').click();
+  ok('18. cambio categoria: testo di ricerca mantenuto', $('search').value === 'visa' && titles().length === 0);
+  chipBtn('subj-chips', 'Tutti').click();
+  await waitFor(() => titles().includes('Visa Test'), 'di nuovo su Tutti');
   fill('search', '');
   await waitFor(async () => (await driveData(P3)).entries.some((e) => (e.cards || []).length === 2), 'carte su Drive');
   ok('18. carte sincronizzate su Drive (cifrate)', !vaultFile().content.includes('98765') && !vaultFile().content.includes('4321'));

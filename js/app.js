@@ -915,7 +915,7 @@ function renderFilters() {
   if (f.subjectId && f.subjectId !== NONE && !subjects.some((s) => s.id === f.subjectId)) S.filter = { subjectId: ALL, categoryId: ALL };
   if (f.subjectId === NONE && !orphanSubj) S.filter = { subjectId: ALL, categoryId: ALL };
 
-  const setSubj = (id) => { $('search').value = ''; S.filter = { subjectId: id, categoryId: ALL }; renderList(); };
+  const setSubj = (id) => { S.filter = { subjectId: id, categoryId: ALL }; renderList(); };
   $('subj-chips').replaceChildren(
     chip('Tutti', S.filter.subjectId === ALL, () => setSubj(ALL)),
     ...subjects.map((s) => chip(s.name, S.filter.subjectId === s.id, () => setSubj(s.id))),
@@ -930,7 +930,7 @@ function renderFilters() {
   const cats = V.categoriesOf(S.data, sid);
   if (S.filter.categoryId && S.filter.categoryId !== NONE && !cats.some((c) => c.id === S.filter.categoryId)) S.filter.categoryId = ALL;
   const orphanCat = entries.some((e) => { const p = placeOf(e); return p.subjectId === sid && p.categoryId === NONE; });
-  const setCat = (id) => { $('search').value = ''; S.filter.categoryId = id; renderList(); };
+  const setCat = (id) => { S.filter.categoryId = id; renderList(); };
   $('cat-chips').replaceChildren(
     chip('Tutte', S.filter.categoryId === ALL, () => setCat(ALL)),
     ...cats.map((c) => chip(c.name, S.filter.categoryId === c.id, () => setCat(c.id))),
@@ -976,7 +976,8 @@ function cardSummary(c) {
 }
 
 // =====================================================================
-// Ricerca: cerca in tutte le voci (ignora i filtri) e in quasi tutti i campi.
+// Ricerca: nel soggetto/categoria selezionati (ovunque con "Tutti") e in quasi tutti i campi.
+// Cambiando soggetto o categoria il testo cercato resta e i risultati si aggiornano.
 // Le parole devono esserci tutte; spazi, trattini e punti non contano
 // (es. "4111 1111" trova "4111-1111-..." e un IBAN scritto con o senza spazi).
 // Password, CVC e PIN non vengono mai cercati.
@@ -1008,9 +1009,7 @@ function renderList() {
   if (!S.data) return;
   renderFilters();
   const q = $('search').value.trim();
-  // con una ricerca in corso si cerca ovunque, non solo nel soggetto/categoria selezionati
-  const f = q ? { subjectId: ALL, categoryId: ALL } : S.filter;
-  document.querySelector('.filters').classList.toggle('searching', !!q);
+  const f = S.filter;
   const byTitle = (a, b) => (a.title || '').localeCompare(b.title || '', 'it', { sensitivity: 'base' });
   // Ordinamento scelto (salvato sul dispositivo): per nome, raggruppato; per data di creazione, elenco unico.
   const sortBy = ['name', 'newest', 'oldest'].includes(S.meta?.sortBy) ? S.meta.sortBy : 'name';
@@ -1090,7 +1089,7 @@ function renderList() {
   $('empty').hidden = items.length > 0;
   $('empty').textContent = !total
     ? 'Nessuna password salvata. Tocca + per aggiungerne una.'
-    : q ? 'Nessun risultato.' : 'Nessuna password in questa sezione. Tocca + per aggiungerne una.';
+    : q ? (f.subjectId === ALL ? 'Nessun risultato.' : 'Nessun risultato in questa sezione.') : 'Nessuna password in questa sezione. Tocca + per aggiungerne una.';
 }
 $('search').addEventListener('input', renderList);
 $('sort').addEventListener('change', async () => {

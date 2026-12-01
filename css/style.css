@@ -247,7 +247,6 @@ a.val { color: var(--primary); text-decoration: none; }
 .card-title::before { content: '▸'; display: inline-block; margin-right: 6px; transition: transform .15s; }
 .card-block[open] > .card-title::before { transform: rotate(90deg); }
 .card-title .muted { font-weight: 400; }
-.filters.searching { opacity: .45; }
 select:disabled { opacity: .6; }
 
 .tree { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; max-height: 55dvh; overflow-y: auto; }
