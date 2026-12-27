@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; connect-src 'self' https://www.googleapis.com https://accounts.google.com https://oauth2.googleapis.com; frame-src https://accounts.google.com; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; connect-src 'self' https://www.googleapis.com https://accounts.google.com https://oauth2.googleapis.com; frame-src https://accounts.google.com; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#0f172a">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -125,7 +125,7 @@
           <button class="icon-btn" data-copy="url" type="button" aria-label="Copia link">⧉</button>
         </div>
         <div class="field col" id="d-att-row">
-          <span class="lbl">Allegati</span>
+          <span class="lbl">Foto e allegati</span>
           <ul id="d-att-list" class="att-list"></ul>
         </div>
         <div class="field col" id="d-notes-row">
@@ -213,13 +213,17 @@
         </div>
         <label>Note <textarea id="e-notes" rows="4" maxlength="10000"></textarea></label>
         <div class="attach">
-          <div class="attach-head">
-            <span class="attach-title">Allegati</span>
+          <span class="attach-title">Foto e allegati</span>
+          <div class="row wrap">
+            <button id="e-photo-take" class="btn small-btn" type="button">📷 Scatta foto</button>
+            <button id="e-photo-pick" class="btn small-btn" type="button">🖼️ Carica foto</button>
             <button id="e-attach" class="btn small-btn" type="button">📎 Aggiungi file</button>
           </div>
           <ul id="e-att-list" class="att-list"></ul>
           <input id="e-att-file" type="file" multiple hidden>
-          <p class="muted small">Max 10 MB per file. Gli allegati sono cifrati come le password.</p>
+          <input id="e-photo-file" type="file" accept="image/*" multiple hidden>
+          <input id="e-photo-cam" type="file" accept="image/*" capture="environment" hidden>
+          <p class="muted small">Max 10 MB per file. Foto e allegati sono cifrati come le password.</p>
         </div>
       </div>
       <footer class="dlg-foot">
@@ -229,6 +233,41 @@
         <button class="btn primary" type="submit">Salva</button>
       </footer>
     </form>
+  </dialog>
+
+  <!-- FOTO -->
+  <dialog id="dlg-photo" class="wide">
+    <div class="dlg">
+      <header class="dlg-head">
+        <h2 id="ph-title"></h2>
+        <button class="icon-btn" data-close type="button" aria-label="Chiudi">✕</button>
+      </header>
+      <div id="ph-box" class="photo-box sec">
+        <img id="ph-img" alt="" draggable="false">
+        <span class="photo-cover">🛡 Tieni premuto per vedere</span>
+      </div>
+      <footer class="dlg-foot">
+        <button id="ph-download" class="btn" type="button">⬇ Scarica</button>
+        <span class="grow"></span>
+        <button class="btn" data-close type="button">Chiudi</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <!-- FOTOCAMERA (PC: webcam; su telefono e tablet si usa l'app fotocamera) -->
+  <dialog id="dlg-camera" class="wide">
+    <div class="dlg">
+      <header class="dlg-head">
+        <h2>Scatta foto</h2>
+        <button class="icon-btn" data-close type="button" aria-label="Chiudi">✕</button>
+      </header>
+      <video id="cam-video" class="cam-video" autoplay muted playsinline></video>
+      <footer class="dlg-foot">
+        <button class="btn" data-close type="button">Annulla</button>
+        <span class="grow"></span>
+        <button id="cam-shot" class="btn primary" type="button" disabled>📷 Scatta</button>
+      </footer>
+    </div>
   </dialog>
 
   <!-- IMPOSTAZIONI -->

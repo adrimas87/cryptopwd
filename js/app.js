@@ -475,9 +475,67 @@ async function openAttachment(a, mode) {
   }
 }
 
+// Foto: miniatura nell'elenco e visualizzatore dentro l'app.
+const isPhoto = (a) => /^image\/(jpeg|png|webp|gif|bmp|avif|heic|heif)$/i.test(a.type || '');
+
+function photoThumb(a) {
+  const btn = el('button', { class: 'att-thumb', type: 'button', title: 'Vedi foto', ariaLabel: `Vedi ${a.name}`, onclick: () => openPhoto(a) }, '🖼️');
+  attachmentBlob(a).then((blob) => {
+    const url = URL.createObjectURL(blob);
+    const img = el('img', { alt: '' });
+    img.onload = () => { URL.revokeObjectURL(url); if (S.data) btn.append(img); };
+    img.onerror = () => URL.revokeObjectURL(url); // non mostrabile (es. HEIC su Chrome): resta l'icona
+    img.src = url;
+  }).catch(() => { /* non ancora scaricata: resta l'icona */ });
+  return btn;
+}
+
+let photoUrl = null;
+let photoAtt = null;
+async function openPhoto(a) {
+  let url;
+  try {
+    const blob = await attachmentBlob(a);
+    if (!S.data || $('dlg-photo').open) return; // bloccata nel frattempo o doppio tocco
+    url = URL.createObjectURL(blob);
+    photoUrl = url;
+    photoAtt = a;
+    $('ph-title').textContent = a.name;
+    $('ph-img').src = url;
+    openDialog($('dlg-photo'));
+    await $('ph-img').decode();
+  } catch (err) {
+    if (!url) return toast(err.message, 4000);
+    if (photoUrl !== url) return; // già chiusa
+    $('dlg-photo').close();
+    toast('Questo browser non può mostrare la foto: usa ⬇ per scaricarla', 4000);
+  }
+}
+$('dlg-photo').addEventListener('close', () => {
+  $('ph-img').removeAttribute('src');
+  $('ph-title').textContent = '';
+  if (photoUrl) URL.revokeObjectURL(photoUrl);
+  photoUrl = photoAtt = null;
+});
+$('ph-download').addEventListener('click', () => { if (photoAtt) openAttachment(photoAtt, 'download'); });
+// Modalità riservata: la foto si vede solo finché si tiene premuto.
+$('ph-box').addEventListener('pointerdown', (ev) => {
+  if (!isPrivate()) return;
+  ev.preventDefault();
+  $('ph-box').classList.add('peeking');
+  const hide = () => {
+    $('ph-box').classList.remove('peeking');
+    for (const t of ['pointerup', 'pointercancel', 'blur']) window.removeEventListener(t, hide);
+  };
+  for (const t of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(t, hide);
+});
+$('ph-box').addEventListener('contextmenu', (ev) => { if (isPrivate()) ev.preventDefault(); });
+
 function attRow(a, actions) {
+  const photo = isPhoto(a);
   return el('li', { class: 'att' },
-    el('span', { class: 'att-name', textContent: `📄 ${a.name}` }),
+    ...(photo ? [photoThumb(a)] : []),
+    el('span', { class: 'att-name', textContent: photo ? a.name : `📄 ${a.name}` }),
     el('span', { class: 'muted small', textContent: fmtSize(a.size || 0) }),
     ...actions);
 }
@@ -691,6 +749,7 @@ function lock() {
   $('d-att-list').replaceChildren();
   $('e-att-list').replaceChildren();
   editAttachments = [];
+  editSession++;
   $('form-edit').reset();
   for (const id of ['d-pwd', 'd-user', 'd-notes', 'd-title', 'd-path']) $(id).textContent = '';
   $('d-cards').replaceChildren();
@@ -1126,7 +1185,7 @@ function openDetail(id) {
   const atts = e.attachments || [];
   $('d-att-row').hidden = !atts.length;
   $('d-att-list').replaceChildren(...atts.map((a) => attRow(a, [
-    el('button', { class: 'btn small-btn', type: 'button', textContent: 'Apri', onclick: () => openAttachment(a, 'open') }),
+    el('button', { class: 'btn small-btn', type: 'button', textContent: 'Apri', onclick: () => (isPhoto(a) ? openPhoto(a) : openAttachment(a, 'open')) }),
     el('button', { class: 'icon-btn', type: 'button', title: 'Scarica', ariaLabel: `Scarica ${a.name}`, textContent: '⬇', onclick: () => openAttachment(a, 'download') }),
   ])));
   $('d-updated').textContent = `${e.createdAt ? `Creato: ${fmtDate(e.createdAt)} · ` : ''}Modificato: ${fmtDate(e.updatedAt)}`;
@@ -1356,6 +1415,7 @@ function openEdit(id) {
   $('e-url').value = e?.url || '';
   $('e-notes').value = e?.notes || '';
   $('e-delete').hidden = !e;
+  editSession++;
   editAttachments = [...(e?.attachments || [])];
   renderEditAttachments();
   editSnapshot = editState();
@@ -1491,11 +1551,18 @@ async function shrinkImage(file) {
   }
 }
 
-$('e-attach').addEventListener('click', () => $('e-att-file').click());
-$('e-att-file').addEventListener('change', async (ev) => {
-  const files = [...ev.target.files];
-  ev.target.value = '';
+// Cifra i file e li aggiunge al modulo aperto. Se nel frattempo l'app si è bloccata o il modulo
+// è cambiato, il file viene scartato (la copia cifrata orfana la toglie gcAttachments).
+let editSession = 0;
+let attachJob = Promise.resolve(); // il salvataggio aspetta la fine dell'elaborazione
+function addFiles(files) {
+  const session = editSession;
+  attachJob = attachJob.then(() => processFiles(files, session));
+  return attachJob;
+}
+async function processFiles(files, session) {
   for (const orig of files) {
+    if (!S.data || session !== editSession) return;
     const isImg = orig.type.startsWith('image/');
     if (orig.size > (isImg ? MAX_IMG_INPUT_BYTES : MAX_ATT_BYTES)) { toast(`"${orig.name}" è troppo grande`, 3500); continue; }
     try {
@@ -1506,13 +1573,80 @@ $('e-att-file').addEventListener('change', async (ev) => {
       const data = await C.encryptBytes(key, new Uint8Array(await f.arrayBuffer()));
       const id = V.newId();
       await store.putAtt(id, data);
+      if (!S.data || session !== editSession) return;
       editAttachments.push({ id, name: f.name, type: f.type || 'application/octet-stream', size: f.size, key, addedAt: Date.now() });
       renderEditAttachments();
     } catch (err) {
-      toast(`Impossibile allegare "${f.name}": ${err.message}`, 4000);
+      toast(`Impossibile allegare "${orig.name}": ${err.message}`, 4000);
     }
   }
+}
+// Le foto scattate hanno nomi generici (es. "image.jpg"): si usa data e ora.
+function shotFile(blob) {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const type = blob.type || 'image/jpeg';
+  const ext = type === 'image/jpeg' ? 'jpg' : type.split('/')[1];
+  const name = `Foto ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}.${p(d.getSeconds())}.${ext}`;
+  return new File([blob], name, { type });
+}
+function bindFileInput(btn, input, map = (f) => f) {
+  btn?.addEventListener('click', () => input.click());
+  input.addEventListener('change', () => {
+    const files = [...input.files].map(map);
+    input.value = '';
+    addFiles(files);
+  });
+}
+bindFileInput($('e-attach'), $('e-att-file'));
+bindFileInput($('e-photo-pick'), $('e-photo-file'));
+bindFileInput(null, $('e-photo-cam'), shotFile);
+
+// Fotocamera: su telefono e tablet si apre quella del sistema (migliore qualità e messa a fuoco);
+// sul PC l'attributo "capture" è ignorato, quindi si usa la webcam in un riquadro dell'app.
+let camStream = null;
+function stopCamera() {
+  camStream?.getTracks().forEach((t) => t.stop());
+  camStream = null;
+  $('cam-video').srcObject = null;
+  $('cam-shot').disabled = true;
+}
+async function openCamera() {
+  if (matchMedia('(pointer: coarse)').matches || !navigator.mediaDevices?.getUserMedia) return $('e-photo-cam').click();
+  openDialog($('dlg-camera'));
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    // chiuso (o app bloccata) mentre il browser chiedeva il permesso
+    if (!$('dlg-camera').open || camStream) return stream.getTracks().forEach((t) => t.stop());
+    camStream = stream;
+    $('cam-video').srcObject = stream;
+  } catch (err) {
+    if (!$('dlg-camera').open) return;
+    $('dlg-camera').close();
+    toast({
+      NotAllowedError: 'Accesso alla fotocamera negato: consentilo nelle impostazioni del browser o usa "Carica foto"',
+      NotFoundError: 'Nessuna fotocamera trovata: usa "Carica foto"',
+    }[err.name] || `Fotocamera non disponibile: ${err.message}`, 4000);
+  }
+}
+$('e-photo-take').addEventListener('click', openCamera);
+$('cam-video').addEventListener('loadeddata', () => { $('cam-shot').disabled = !camStream; });
+$('dlg-camera').addEventListener('close', stopCamera);
+$('cam-shot').addEventListener('click', async () => {
+  const v = $('cam-video');
+  if (!v.videoWidth) return;
+  $('cam-shot').disabled = true;
+  const canvas = el('canvas', { width: v.videoWidth, height: v.videoHeight });
+  canvas.getContext('2d').drawImage(v, 0, 0);
+  const job = new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+  const session = editSession;
+  $('dlg-camera').close();
+  const blob = await job;
+  canvas.width = canvas.height = 0;
+  if (!blob) return toast('Scatto non riuscito, riprova');
+  if (session === editSession) addFiles([shotFile(blob)]);
 });
+
 // 👁 nel modulo: un tocco mostra/nasconde; in modalità riservata i campi personali
 // del modulo sono visibili solo finché si tiene premuto.
 function bindFormReveal(btn, inputs) {
@@ -1544,6 +1678,10 @@ $('e-gen').addEventListener('click', () => {
 
 $('form-edit').addEventListener('submit', async (ev) => {
   ev.preventDefault();
+  // foto ancora in elaborazione: si aspetta, altrimenti andrebbero perse
+  const session = editSession;
+  await attachJob;
+  if (!S.data || session !== editSession || !$('dlg-edit').open) return;
   const place = editPlace.value();
   const old = currentId ? findEntry(currentId) : null;
   if (old && !samePlace(place, currentPlace(old))

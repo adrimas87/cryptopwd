@@ -437,7 +437,7 @@ try {
     const W = frame.contentWindow;
     const list = [];
     const orig = W.URL.createObjectURL.bind(W.URL);
-    W.URL.createObjectURL = (b) => { list.push(b); return orig(b); };
+    W.URL.createObjectURL = (b) => { if (!b.type.startsWith('image/')) list.push(b); return orig(b); } /* le miniature non contano */;
     return list;
   };
   const downloadAtt = async (name, list) => {
@@ -674,6 +674,74 @@ try {
   fill('search', '');
   await waitFor(async () => (await driveData(P3)).entries.some((e) => (e.cards || []).length === 2), 'carte su Drive');
   ok('18. carte sincronizzate su Drive (cifrate)', !vaultFile().content.includes('98765') && !vaultFile().content.includes('4321'));
+
+  // 19. Foto: caricamento, fotocamera, miniature e visualizzatore
+  {
+    const W = frame.contentWindow;
+    const rows = (id) => [...$(id).querySelectorAll('li')];
+    const cv = document.createElement('canvas');
+    cv.width = 2400; cv.height = 1200;
+    const cx = cv.getContext('2d');
+    const noise = cx.createImageData(2400, 1200);
+    for (let i = 0; i < noise.data.length; i++) noise.data[i] = i % 4 === 3 ? 255 : Math.random() * 256;
+    cx.putImageData(noise, 0, 0);
+    const big = await new Promise((r) => cv.toBlob(r, 'image/png'));
+    const pick = (inputId, name) => {
+      const dt = new W.DataTransfer();
+      dt.items.add(new W.File([big], name, { type: 'image/png' }));
+      $(inputId).files = dt.files;
+      $(inputId).dispatchEvent(new Event('change'));
+    };
+    $('btn-add').click();
+    fill('e-title', 'Con foto');
+    pick('e-photo-file', 'documento.png');
+    $('form-edit').requestSubmit(); // subito, mentre la foto è ancora in elaborazione
+    await waitFor(() => !$('dlg-edit').open, 'salvataggio con foto', 30000);
+    [...d().querySelectorAll('#list .item-main')].find((b) => b.textContent.includes('Con foto')).click();
+    await waitFor(() => $('d-att-list').querySelector('.att-thumb img'), 'miniatura');
+    ok('19. salvando subito la foto non va persa; miniatura nel dettaglio', rows('d-att-list').length === 1 && rows('d-att-list')[0].textContent.includes('documento.jpg'));
+    $('d-att-list').querySelector('.att-thumb').click();
+    await waitFor(() => $('dlg-photo').open && $('ph-img').naturalWidth > 0, 'visualizzatore');
+    ok('19. foto ridotta a 1600 px e aperta nell\'app', $('ph-img').naturalWidth === 1600 && $('ph-img').naturalHeight === 800);
+    $('btn-privacy').click();
+    await waitFor(() => d().body.classList.contains('privacy'), 'riservata');
+    const vis = () => W.getComputedStyle($('ph-img')).visibility;
+    const covered = vis() === 'hidden';
+    $('ph-box').dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+    const peek = vis() === 'visible';
+    W.dispatchEvent(new W.PointerEvent('pointerup'));
+    ok('19. modalità riservata: foto visibile solo tenendo premuto', covered && peek && vis() === 'hidden');
+    $('btn-privacy').click();
+    await waitFor(() => !d().body.classList.contains('privacy'), 'fine riservata');
+    $('dlg-photo').close();
+    await waitFor(() => !$('ph-img').hasAttribute('src'), 'foto rimossa dalla memoria');
+
+    $('d-edit').click();
+    pick('e-photo-cam', 'image.png');
+    await waitFor(() => rows('e-att-list').length === 2, 'foto dal telefono');
+    ok('19. foto della fotocamera con data e ora nel nome', /Foto \d{4}-\d\d-\d\d .*\.jpg/.test(rows('e-att-list')[1].textContent));
+
+    // webcam (PC) simulata
+    let stream;
+    const fake = document.createElement('canvas'); fake.width = 640; fake.height = 480;
+    const timer = setInterval(() => { const c = fake.getContext('2d'); c.fillStyle = `hsl(${Date.now() % 360} 80% 50%)`; c.fillRect(0, 0, 640, 480); }, 50);
+    Object.defineProperty(W.navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => (stream = fake.captureStream(20)) } });
+    W.matchMedia = () => ({ matches: false });
+    $('e-photo-take').click();
+    await waitFor(() => $('dlg-camera').open && !$('cam-shot').disabled, 'webcam pronta');
+    $('cam-shot').click();
+    await waitFor(() => rows('e-att-list').length === 3, 'scatto dalla webcam');
+    await waitFor(() => stream.getTracks().every((t) => t.readyState === 'ended'), 'webcam spenta');
+    ok('19. scatto dalla webcam e webcam spenta', !$('dlg-camera').open && $('dlg-edit').open);
+    Object.defineProperty(W.navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => { throw new DOMException('x', 'NotFoundError'); } } });
+    $('e-photo-take').click();
+    await waitFor(() => !$('dlg-camera').open && $('toast').textContent.includes('Nessuna fotocamera'), 'nessuna webcam');
+    ok('19. senza fotocamera: avviso', true);
+    clearInterval(timer);
+    $('form-edit').requestSubmit();
+    await waitFor(() => driveAtts().length === 3, 'foto su Drive');
+    ok('19. foto cifrate e sincronizzate su Drive', true);
+  }
 } catch (e) {
   log('FAIL ' + e.message);
   try { log('DEBUG sync=' + $('sync-label').textContent + ' / ' + $('btn-sync').title + ' calls=' + window.fakeDrive.calls.slice(-6).join(',') + ' dlg=' + [...d().querySelectorAll('dialog[open]')].map(x=>x.id) + ' cerr=' + $('c-error').textContent); } catch {}
