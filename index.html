@@ -60,6 +60,7 @@
       </label>
       <p id="unlock-error" class="error" hidden></p>
       <button id="btn-unlock" class="btn primary" type="submit">Sblocca</button>
+      <button id="btn-forgot" class="link-btn" type="button">Password dimenticata?</button>
       <p id="lock-info" class="muted small"></p>
     </form>
   </section>
@@ -313,6 +314,12 @@
           <p id="s-bio-status" class="muted small"></p>
         </div>
 
+        <div class="row wrap">
+          <button id="s-rec-new" class="btn" type="button">🛟 Crea codice di recupero</button>
+          <button id="s-rec-off" class="btn" type="button" hidden>Disattiva codice</button>
+        </div>
+        <p id="s-rec-status" class="muted small"></p>
+
         <h3>Backup e importazione</h3>
         <div class="row wrap">
           <button id="s-export" class="btn" type="button">Esporta backup cifrato</button>
@@ -327,6 +334,42 @@
         <p id="s-version" class="muted small"></p>
       </div>
     </div>
+  </dialog>
+
+  <!-- CODICE DI RECUPERO -->
+  <dialog id="dlg-recovery">
+    <div class="dlg">
+      <header class="dlg-head"><h2>Codice di recupero CryptoPwd</h2></header>
+      <p id="r-code" class="recovery-code mono"></p>
+      <p class="small">Se dimentichi la password principale, apri CryptoPwd (https://app.cryptopwd.it), tocca "Password dimenticata?" e scrivi questo codice. Su un dispositivo nuovo scegli "Ripristina da Google Drive" e scrivilo al posto della password.</p>
+      <p class="warn">Conservalo su carta in un posto sicuro, non accanto al telefono e non in una foto: chi ha il codice e accesso al tuo Google Drive o a un tuo dispositivo può leggere tutto.</p>
+      <p class="muted small">Creato il <span id="r-date"></span><span class="no-print">. Viene mostrato solo ora: scrivilo o stampalo prima di continuare.</span></p>
+      <footer class="dlg-foot no-print">
+        <button id="r-print" class="btn" type="button">🖨 Stampa</button>
+        <span class="grow"></span>
+        <button class="btn" data-close type="button">Annulla</button>
+        <button id="r-ok" class="btn primary" type="button">L'ho salvato</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <!-- NUOVA PASSWORD DOPO IL RECUPERO -->
+  <dialog id="dlg-newpwd">
+    <form id="form-newpwd" class="dlg" autocomplete="off">
+      <header class="dlg-head"><h2>Scegli una nuova password principale</h2></header>
+      <div class="stack">
+        <p class="muted small">Il codice è corretto. La nuova password varrà su tutti i dispositivi; il codice di recupero resta valido.</p>
+        <label>Nuova password <input id="n-new" type="password" required minlength="10" autocomplete="new-password"></label>
+        <div class="meter"><div id="n-meter"></div></div>
+        <label>Ripeti nuova password <input id="n-new2" type="password" required minlength="10" autocomplete="new-password"></label>
+        <p id="n-error" class="error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button class="btn" data-close type="button">Annulla</button>
+        <button class="btn primary" type="submit">Imposta ed entra</button>
+      </footer>
+    </form>
   </dialog>
 
   <!-- CAMBIO PASSWORD -->

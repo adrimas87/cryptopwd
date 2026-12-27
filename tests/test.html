@@ -91,6 +91,27 @@ try {
   ok('usage conta voci e categorie', V.usage(SM, { subjectId: mario.id }).entries === 1 && V.usage(SM, { subjectId: mario.id }).categories === 2);
   ok('fingerprint include soggetti', V.fingerprint(SM) !== V.fingerprint({ ...SM, subjects: [] }));
 
+  // --- codice di recupero ---
+  {
+    const code = C.newRecoveryCode();
+    ok('recupero: formato', /^([0-9A-HJKMNP-TV-Z]{4}-){6}[0-9A-HJKMNP-TV-Z]{4}$/.test(code) && C.isRecoveryCode(code) && !C.isRecoveryCode(code.slice(1)));
+    ok('recupero: tollera minuscole, spazi e lettere confuse', C.normalizeRecoveryCode('ol1i 0-ab') === '01110AB');
+    const kdf = C.newKdf();
+    const key = await C.deriveKey('password-uno', kdf);
+    const D1 = { ...V.emptyVault(), entries: [{ id: 'r', title: 'Segreta', updatedAt: 1 }], recovery: { key: await C.recoveryKey(code), updatedAt: 5 } };
+    const b1 = JSON.parse(JSON.stringify(await C.seal(key, kdf, D1)));
+    ok('recupero: il codice apre i dati', (await C.openWithRecoveryKey(await C.recoveryKey(code.toLowerCase().replace(/-/g, ' ')), b1)).entries[0].title === 'Segreta');
+    ok('recupero: codice e chiave non nel file', !JSON.stringify(b1).includes(D1.recovery.key) && !JSON.stringify(b1).includes(code));
+    ok('recupero: la password continua ad aprire', (await C.unseal(key, b1)).entries.length === 1);
+    const refused = async (c, b) => { try { await C.openWithRecoveryKey(await C.recoveryKey(c), b); return false; } catch (e) { return e instanceof C.WrongPasswordError; } };
+    ok('recupero: codice errato rifiutato', await refused(C.newRecoveryCode(), b1));
+    const b2 = await C.seal(key, kdf, { ...D1, recovery: { key: null, updatedAt: 6 } });
+    ok('recupero: disattivato', !b2.recovery && await refused(code, b2));
+    const off = { ...V.emptyVault(), recovery: { key: null, updatedAt: 6 } };
+    ok('recupero: merge, vale il più recente', V.merge(D1, off).recovery.key === null && V.merge(off, D1).recovery.key === null && V.merge(D1, V.emptyVault()).recovery.updatedAt === 5);
+    ok('recupero: fingerprint cambia', V.fingerprint(D1) !== V.fingerprint({ ...D1, recovery: undefined }));
+  }
+
   // --- CSV ---
   const csv = '﻿name,url,username,password,note\r\nGmail,https://mail.google.com,me@x.it,"pa,ss""w",\r\n,https://www.example.com/login,u,p,"riga1\nriga2"\r\n';
   const rows = parseCsvEntries(csv);

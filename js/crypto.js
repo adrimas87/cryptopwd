@@ -51,7 +51,9 @@ export async function seal(key, kdf, data) {
     key,
     enc.encode(JSON.stringify(data))
   );
-  return { format: 'cryptopwd', version: 1, kdf, iv: toB64(iv), data: toB64(ct) };
+  const blob = { format: 'cryptopwd', version: 1, kdf, iv: toB64(iv), data: toB64(ct) };
+  if (data.recovery?.key) blob.recovery = await sealRecovery(data);
+  return blob;
 }
 
 export class WrongPasswordError extends Error {
@@ -78,6 +80,52 @@ export async function openWithPassword(password, blob) {
   const key = await deriveKey(password, blob.kdf);
   const data = await unseal(key, blob);
   return { key, kdf: blob.kdf, data };
+}
+
+// ---- Codice di recupero ----
+// Il codice (28 caratteri casuali, 140 bit) apre una seconda copia cifrata dei dati, "recovery",
+// dentro lo stesso blob. La chiave derivata dal codice sta nel vault (data.recovery.key), quindi ogni
+// salvataggio aggiorna anche quella copia senza richiedere il codice, che non viene mai salvato.
+const REC_AAD = enc.encode('cryptopwd-recovery-v1');
+const REC_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'; // base32 Crockford: senza I, L, O, U
+export const RECOVERY_LEN = 28;
+
+export function newRecoveryCode() {
+  const b = crypto.getRandomValues(new Uint8Array(RECOVERY_LEN));
+  return [...b].map((x) => REC_ALPHABET[x % 32]).join('').replace(/(.{4})(?=.)/g, '$1-');
+}
+
+// Tollera minuscole, spazi, trattini e lettere confuse con le cifre.
+export function normalizeRecoveryCode(s) {
+  return String(s || '').toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+}
+export function isRecoveryCode(s) {
+  const c = normalizeRecoveryCode(s);
+  return c.length === RECOVERY_LEN && [...c].every((x) => REC_ALPHABET.includes(x));
+}
+
+// Il codice ha già piena entropia: basta HKDF, non serve una derivazione lenta.
+export async function recoveryKey(code) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(normalizeRecoveryCode(code)), 'HKDF', false, ['deriveBits']);
+  return toB64(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: REC_AAD }, base, 256));
+}
+
+async function sealRecovery(data) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: REC_AAD }, await importAttKey(data.recovery.key), enc.encode(JSON.stringify(data)));
+  return { iv: toB64(iv), data: toB64(ct) };
+}
+
+// Apre la copia di recupero con la chiave ottenuta da recoveryKey().
+export async function openWithRecoveryKey(keyB64, blob) {
+  if (!blob?.recovery) throw new WrongPasswordError();
+  let pt;
+  try {
+    pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(blob.recovery.iv), additionalData: REC_AAD }, await importAttKey(keyB64), fromB64(blob.recovery.data));
+  } catch {
+    throw new WrongPasswordError();
+  }
+  return JSON.parse(dec.decode(pt));
 }
 
 // ---- Allegati ----

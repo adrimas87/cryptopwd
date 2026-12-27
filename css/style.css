@@ -305,3 +305,14 @@ dialog.wide { width: min(900px, calc(100vw - 24px)); }
 body.privacy .att-thumb img, body.privacy .photo-box:not(.peeking) img { visibility: hidden; }
 body.privacy .photo-box:not(.peeking) .photo-cover { display: block; }
 .att-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: .92rem; }
+
+/* Codice di recupero */
+.recovery-code { margin: 0; padding: 14px; text-align: center; font-size: 1.25rem; font-weight: 700; letter-spacing: .04em; line-height: 1.7; background: var(--surface-2); border-radius: 10px; user-select: all; -webkit-user-select: all; }
+@media print {
+  body:has(#dlg-recovery[open]) > *:not(#dlg-recovery), #dlg-recovery .no-print { display: none !important; }
+  #dlg-recovery { position: static; width: auto; max-height: none; border: 0; box-shadow: none; color: #000; background: #fff; }
+  #dlg-recovery::backdrop { display: none; }
+  body:has(#dlg-recovery[open]) { background: #fff; }
+  #dlg-recovery * { color: #000; }
+  #dlg-recovery .recovery-code { border: 2px solid #000; background: #fff; }
+}

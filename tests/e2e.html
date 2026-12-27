@@ -148,6 +148,13 @@ try {
   ok('3b. modifica remota scaricata', true);
   // 3c. Nessuna modifica da nessuna parte -> solo una richiesta di metadati, nessun download
   {
+    // prima si aspetta che le sincronizzazioni precedenti siano finite (nessuna chiamata per 3 s)
+    let seen = -1, since = Date.now();
+    await waitFor(() => {
+      const n = window.fakeDrive.calls.length;
+      if (n !== seen) { seen = n; since = Date.now(); }
+      return Date.now() - since > 3000;
+    }, 'Drive fermo');
     const before = window.fakeDrive.calls.length;
     const lastSyncBefore = $('sync-label').textContent;
     $('btn-sync').click();

@@ -6,7 +6,8 @@
 //   entries:    [ { id, subjectId, categoryId, kind?, title, username, password, url, notes, createdAt, updatedAt, deleted? } ],
 //               kind: 'login' (predefinito) | 'card' (solo carta, senza utente e password)
 //               cards?: [ { id, label, holder, number, expiry, cvc, pin } ]  (anche dentro una voce password)
-//   keyChangedAt
+//   keyChangedAt,
+//   recovery?: { key, updatedAt }  chiave del codice di recupero (key: null = codice disattivato)
 // }
 // Gli elementi eliminati restano come "tombstone" (id + updatedAt + deleted) così
 // l'eliminazione si propaga agli altri dispositivi.
@@ -108,6 +109,9 @@ export function merge(a, b) {
   for (const c of COLLECTIONS) out[c] = mergeList(a?.[c], b?.[c]);
   // quando è stata cambiata l'ultima volta la password principale (serve a scegliere la chiave più recente)
   out.keyChangedAt = Math.max(a?.keyChangedAt || 0, b?.keyChangedAt || 0);
+  // codice di recupero: vale l'ultimo creato (o disattivato)
+  const rec = (b?.recovery?.updatedAt || 0) > (a?.recovery?.updatedAt || 0) ? b.recovery : a?.recovery;
+  if (rec) out.recovery = rec;
   return out;
 }
 
@@ -115,5 +119,6 @@ export function merge(a, b) {
 export function fingerprint(data) {
   return JSON.stringify(
     COLLECTIONS.map((c) => [...(data?.[c] || [])].sort((x, y) => x.id.localeCompare(y.id)).map((e) => [e.id, e.updatedAt, !!e.deleted]))
+      .concat([data?.recovery?.updatedAt || 0])
   );
 }

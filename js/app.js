@@ -325,11 +325,25 @@ async function doSync({ password, force = false, interactive = false } = {}) {
         if (password) {
           try { await tryPwd(password); ok = true; remotePwd = password; } catch (e) { if (!(e instanceof C.WrongPasswordError)) throw e; }
         }
+        // Password cambiata qui (es. con il codice di recupero): i dati su Drive si leggono con la chiave
+        // di recupero. Non basta se la password su Drive è più recente: in quel caso serve la nuova password.
+        const tryRecovery = async (recKey) => {
+          try {
+            const data = await C.openWithRecoveryKey(recKey, remoteBlob);
+            if ((data.keyChangedAt || 0) >= (S.data.keyChangedAt || 0)) return false;
+            remoteData = V.normalize(data);
+            return true;
+          } catch (e) { if (e instanceof C.WrongPasswordError) return false; throw e; }
+        };
+        if (!ok && S.data.recovery?.key) ok = await tryRecovery(S.data.recovery.key);
         if (!ok) {
           remotePwd = await askPassword(
             'Password del vault su Drive',
             'Il vault su Google Drive è protetto da una password principale diversa (forse l\'hai cambiata su un altro dispositivo). Inseriscila per unire i dati.',
-            async (v) => { try { await tryPwd(v); return null; } catch (e) { if (e instanceof C.WrongPasswordError) return 'Password errata'; throw e; } }
+            async (v) => {
+              if (C.isRecoveryCode(v) && await tryRecovery(await C.recoveryKey(v))) return null;
+              try { await tryPwd(v); return null; } catch (e) { if (e instanceof C.WrongPasswordError) return 'Password errata'; throw e; }
+            }
           );
           if (remotePwd === null) return setSync('error', 'Sincronizzazione annullata: password del vault su Drive non inserita');
         }
@@ -639,19 +653,23 @@ async function restoreFromDrive(file, guess) {
   try {
     const blob = await drive.download(file.id);
     let opened = null;
+    let recovered = null; // dati aperti con il codice di recupero
     if (guess) {
       try { opened = await C.openWithPassword(guess, blob); } catch (e) { if (!(e instanceof C.WrongPasswordError)) throw e; }
     }
     if (!opened) {
-      const pw = await askPassword('Password principale', 'Inserisci la password principale del vault salvato su Google Drive.', async (v) => {
+      const pw = await askPassword('Password principale', 'Inserisci la password principale del vault salvato su Google Drive. Se l\'hai dimenticata, scrivi qui il codice di recupero.', async (v) => {
+        recovered = await openWithCode(v, blob);
+        if (recovered) return null;
         try { opened = await C.openWithPassword(v, blob); return null; } catch (e) { if (e instanceof C.WrongPasswordError) return 'Password errata'; throw e; }
       });
       if (pw === null) return;
     }
+    // attPending: la prima sincronizzazione deve scaricare anche gli allegati
+    if (recovered) return void await finishRecovery(recovered, { driveLinked: true, fileId: file.id, attPending: true });
     $('form-create').reset();
     Object.assign(S, { key: opened.key, kdf: opened.kdf, data: V.normalize(opened.data) });
     await store.set('vault', blob);
-    // attPending: la prima sincronizzazione deve scaricare anche gli allegati
     S.meta = await store.patchMeta({ driveLinked: true, fileId: file.id, remoteModified: file.modifiedTime, lastSync: Date.now(), dirty: false, attPending: true });
     enterMain();
     toast('Vault ripristinato');
@@ -695,6 +713,92 @@ $('form-unlock').addEventListener('submit', async (e) => {
     btn.disabled = false;
     btn.textContent = 'Sblocca';
   }
+});
+
+// =====================================================================
+// Codice di recupero: password principale dimenticata
+// =====================================================================
+// Dati del blob aperti con il codice, oppure null se non è un codice valido per questo blob.
+async function openWithCode(code, blob) {
+  if (!C.isRecoveryCode(code)) return null;
+  try { return await C.openWithRecoveryKey(await C.recoveryKey(code), blob); } catch (e) { if (e instanceof C.WrongPasswordError) return null; throw e; }
+}
+
+function askNewPassword() {
+  return new Promise((resolve) => {
+    const d = $('dlg-newpwd');
+    const form = $('form-newpwd');
+    form.reset();
+    $('n-error').hidden = true;
+    $('n-meter').style.width = '0';
+    // i dati sono già stati aperti con il codice: non si lascia la richiesta aperta all'infinito
+    const timer = setTimeout(() => d.close(), autolockMs());
+    let pwd = null;
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const err = (m) => { $('n-error').textContent = m; $('n-error').hidden = false; };
+      if ($('n-new').value !== $('n-new2').value) return err('Le password non coincidono');
+      if ($('n-new').value.length < 10) return err('Usa almeno 10 caratteri');
+      pwd = $('n-new').value;
+      resolve(pwd); // subito, dentro il gesto dell'utente: serve al popup di Google
+      d.close();
+    };
+    d.onclose = () => { clearTimeout(timer); form.onsubmit = null; form.reset(); resolve(pwd); };
+    openDialog(d);
+    $('n-new').focus();
+  });
+}
+bindMeter($('n-new'), $('n-meter'));
+
+// Vault aperto con il codice: si sceglie una nuova password principale e si entra.
+async function finishRecovery(data, meta = {}) {
+  const pwd = await askNewPassword();
+  if (pwd === null) return;
+  const linked = (meta.driveLinked || S.meta.driveLinked) && drive.isConfigured();
+  const auth = linked && navigator.onLine && !drive.hasValidToken() ? drive.authorize().catch(() => null) : Promise.resolve();
+  const kdf = C.newKdf();
+  const key = await C.deriveKey(pwd, kdf);
+  S.meta = await store.patchMeta(meta);
+  Object.assign(S, { key, kdf, data: V.normalize(data) });
+  S.data.keyChangedAt = Math.max(Date.now(), (S.data.keyChangedAt || 0) + 1);
+  await persistLocal();
+  $('form-create').reset();
+  $('unlock-pwd').value = '';
+  enterMain();
+  toast('Nuova password principale impostata');
+  if (bioRec) await offerBioUpdate(pwd);
+  await auth;
+  sync({ force: true, interactive: true });
+}
+
+$('btn-forgot').addEventListener('click', async () => {
+  $('unlock-error').hidden = true;
+  const local = await store.get('vault');
+  const canDrive = S.meta.driveLinked && drive.isConfigured();
+  if (!local.recovery && !canDrive) return unlockError('Per questo archivio non è stato creato un codice di recupero: serve la password principale.');
+  let data = null;
+  let fromDrive = false;
+  const code = await askInput({
+    title: 'Password dimenticata', type: 'text', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX',
+    msg: 'Scrivi il codice di recupero che hai stampato o annotato. Poi sceglierai una nuova password principale.',
+    validate: async (v) => {
+      if (!C.isRecoveryCode(v)) return `Il codice ha ${C.RECOVERY_LEN} caratteri: controlla di averlo scritto tutto`;
+      data = await openWithCode(v, local);
+      if (data) return null;
+      // il codice può essere stato creato su un altro dispositivo dopo l'ultima sincronizzazione
+      if (canDrive && navigator.onLine) {
+        if (!drive.hasValidToken()) await drive.authorize();
+        const file = await drive.findFile(S.meta.fileId);
+        data = file ? await openWithCode(v, await drive.download(file.id)) : null;
+        if (data) { fromDrive = true; return null; }
+      }
+      return canDrive && !navigator.onLine ? 'Codice non valido per la copia su questo dispositivo: collegati a internet e riprova' : 'Codice errato o non più valido';
+    },
+  });
+  if (code === null || !data) return;
+  if (fromDrive && S.meta.dirty
+    && !(await confirmBox('Usare i dati di Google Drive?', 'Il codice apre l\'archivio su Google Drive ma non la copia su questo dispositivo: le modifiche fatte qui e non ancora sincronizzate andranno perse.', 'Continua'))) return;
+  await finishRecovery(data, fromDrive ? { attPending: true } : {});
 });
 
 // Sblocco con impronta digitale o volto (vedi js/biometric.js)
@@ -754,6 +858,7 @@ function lock() {
   for (const id of ['d-pwd', 'd-user', 'd-notes', 'd-title', 'd-path']) $(id).textContent = '';
   $('d-cards').replaceChildren();
   $('e-cards').replaceChildren();
+  $('r-code').textContent = '';
   document.body.classList.remove('peek');
   setShield(false);
   showLock();
@@ -1813,6 +1918,72 @@ async function renderSettingsBio() {
     : 'Sblocca l\'app con impronta digitale o riconoscimento del volto invece di scrivere la password principale. Vale solo per questo dispositivo.';
 }
 
+function renderSettingsRecovery() {
+  const rec = S.data?.recovery;
+  $('s-rec-new').textContent = rec?.key ? '🛟 Crea un nuovo codice' : '🛟 Crea codice di recupero';
+  $('s-rec-off').hidden = !rec?.key;
+  $('s-rec-status').textContent = rec?.key
+    ? `Codice attivo, creato il ${fmtDate(rec.updatedAt)}. Per usarlo tocca "Password dimenticata?" nella schermata di blocco.`
+    : 'Nessun codice: se dimentichi la password principale i dati sono persi. Il codice, da conservare su carta, ti permette di sceglierne una nuova.';
+}
+
+// Prima di creare un codice si verifica che sia il proprietario: impronta/volto se attivi, altrimenti password.
+async function verifyOwner() {
+  const check = async (pwd) => { await C.unseal(await C.deriveKey(pwd, S.kdf), await store.get('vault')); };
+  if (bioRec) {
+    try { await check(await bio.unlock(bioRec)); return !!S.key; } catch { /* annullato o non disponibile: si chiede la password */ }
+    if (!S.key) return false;
+  }
+  const pw = await askPassword('Codice di recupero', 'Per continuare inserisci la password principale.', async (v) => {
+    try { await check(v); return null; } catch (e) { if (e instanceof C.WrongPasswordError) return 'Password errata'; throw e; }
+  });
+  return pw !== null && !!S.key;
+}
+
+// Mostra il codice; true solo se l'utente dichiara di averlo scritto.
+function showRecoveryCode(code) {
+  return new Promise((resolve) => {
+    const d = $('dlg-recovery');
+    let saved = false;
+    $('r-code').textContent = code;
+    $('r-date').textContent = fmtDate(Date.now());
+    $('r-ok').onclick = () => { saved = true; d.close(); };
+    d.onclose = () => { $('r-code').textContent = ''; resolve(saved); };
+    openDialog(d);
+  });
+}
+$('r-print').addEventListener('click', () => window.print());
+
+$('s-rec-new').addEventListener('click', async () => {
+  if (isPrivate()) return toast('Il codice va mostrato sullo schermo: disattiva prima la modalità riservata', 4000);
+  if (S.data.recovery?.key && !(await confirmBox('Creare un nuovo codice?', 'Il codice attuale smetterà di funzionare. I backup esportati finora si aprono ancora con quello vecchio.', 'Continua'))) return;
+  if (!(await verifyOwner())) return;
+  const code = C.newRecoveryCode();
+  if (!(await showRecoveryCode(code))) return S.key && toast('Codice non attivato');
+  // il codice diventa valido solo dopo questa verifica
+  const typed = await askInput({
+    title: 'Verifica', type: 'text', placeholder: 'XXXX', msg: 'Per controllo, scrivi gli ultimi 4 caratteri del codice che hai salvato.',
+    validate: async (v) => (C.normalizeRecoveryCode(v) === code.slice(-4) ? null : 'Non corrispondono: ricontrolla il foglio'),
+  });
+  if (typed === null || !S.key) return S.key && toast('Codice non attivato');
+  await setRecovery(await C.recoveryKey(code));
+  toast('Codice di recupero attivato');
+});
+
+$('s-rec-off').addEventListener('click', async () => {
+  if (!(await confirmBox('Disattivare il codice?', 'Se dimentichi la password principale non potrai più recuperare i dati. I backup esportati finora si aprono ancora con il codice.', 'Disattiva'))) return;
+  await setRecovery(null);
+  toast('Codice di recupero disattivato');
+});
+
+async function setRecovery(key) {
+  if (!S.key) return;
+  S.data.recovery = { key, updatedAt: Math.max(Date.now(), (S.data.recovery?.updatedAt || 0) + 1) };
+  await persistLocal();
+  renderSettingsRecovery();
+  scheduleSync();
+}
+
 async function saveBio(rec) {
   bioRec = rec;
   await store.set('bio', rec);
@@ -1874,6 +2045,7 @@ $('s-bio-off').addEventListener('click', async () => {
 function openSettings() {
   renderSettingsDrive();
   renderSettingsBio();
+  renderSettingsRecovery();
   $('s-autolock').value = String(Number(S.meta.autolockMin) || DEFAULT_AUTOLOCK_MIN);
   // versione installata = nome della cache del service worker (es. cryptopwd-v13)
   $('s-version').textContent = '';
@@ -1978,14 +2150,16 @@ $('s-import-file').addEventListener('change', async (ev) => {
       if (C.sameKdf(blob.kdf, S.kdf)) {
         incoming = await C.unseal(S.key, blob);
       } else {
-        const pw = await askPassword('Password del backup', 'Inserisci la password principale con cui è stato creato il backup.', async (v) => {
+        const pw = await askPassword('Password del backup', 'Inserisci la password principale con cui è stato creato il backup, oppure il suo codice di recupero.', async (v) => {
+          incoming = await openWithCode(v, blob);
+          if (incoming) return null;
           try { incoming = (await C.openWithPassword(v, blob)).data; return null; } catch (e) { if (e instanceof C.WrongPasswordError) return 'Password errata'; throw e; }
         });
         if (pw === null) return;
       }
     }
     const before = V.liveEntries(S.data).length;
-    S.data = { ...V.merge(S.data, incoming), keyChangedAt: S.data.keyChangedAt };
+    S.data = { ...V.merge(S.data, incoming), keyChangedAt: S.data.keyChangedAt, recovery: S.data.recovery };
     await persistLocal();
     renderList();
     scheduleSync();

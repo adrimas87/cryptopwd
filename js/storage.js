@@ -47,11 +47,17 @@ export async function getMeta() {
   return (await get('meta')) || {};
 }
 
-export async function patchMeta(patch) {
-  const m = await getMeta();
-  const next = { ...m, ...patch };
-  await set('meta', next);
-  return next;
+// Una modifica alla volta: con due letture-scritture sovrapposte (es. sincronizzazione in corso e
+// modalità riservata appena attivata) la seconda cancellerebbe la prima.
+let metaChain = Promise.resolve();
+export function patchMeta(patch) {
+  const run = metaChain.then(async () => {
+    const next = { ...(await getMeta()), ...patch };
+    await set('meta', next);
+    return next;
+  });
+  metaChain = run.catch(() => {});
+  return run;
 }
 
 // Chiede al browser di non cancellare i dati in caso di poco spazio.

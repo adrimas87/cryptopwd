@@ -1,0 +1,167 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CryptoPwd e2e recupero</title>
+<style>iframe { width: 420px; height: 760px; border: 1px solid #ccc; } pre { font-size: 12px; }</style>
+<iframe id="f"></iframe>
+<pre id="out">running</pre>
+<script type="module">
+// Test end-to-end: l'app vera in un iframe, con Google/Drive simulati (fake-google.js).
+// Richiede un GOOGLE_CLIENT_ID qualsiasi (non segnaposto) in js/config.js durante il test.
+import * as C from '../js/crypto.js';
+
+const frame = document.getElementById('f');
+const results = [];
+const log = (s) => { results.push(s); document.getElementById('out').textContent = results.join('\n'); };
+const ok = (name, cond) => log(`${cond ? 'PASS' : 'FAIL'} ${name}`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const d = () => frame.contentDocument;
+const $ = (id) => d().getElementById(id);
+const visible = (id) => $(id) && !$(id).hidden;
+
+async function waitFor(fn, what, ms = 20000) {
+  const t0 = Date.now();
+  for (;;) {
+    try { if (await fn()) return true; } catch { /* riprova */ }
+    if (Date.now() - t0 > ms) throw new Error(`timeout: ${what}`);
+    await sleep(100);
+  }
+}
+
+async function deleteDb() {
+  await new Promise((r) => { frame.onload = r; frame.srcdoc = '<p>blank</p>'; });
+  await new Promise((res, rej) => {
+    const q = indexedDB.deleteDatabase('cryptopwd');
+    q.onsuccess = res; q.onerror = rej; q.onblocked = () => setTimeout(res, 500);
+  });
+}
+
+async function loadApp() {
+  const html = await (await fetch('../index.html', { cache: 'no-store' })).text();
+  const inj = html
+    .replace('<head>', '<head><base href="/">')
+    .replace('<script type="module"', '<script src="tests/fake-google.js"><\/script><script type="module"');
+  await new Promise((r) => { frame.onload = r; frame.srcdoc = inj; });
+}
+
+function fill(id, v) { $(id).value = v; $(id).dispatchEvent(new Event('input', { bubbles: true })); }
+// Codice di recupero della password principale (come e2e.html, ma indipendente: si può eseguire in parallelo).
+const vaultFile = () => Object.values(window.fakeDrive.files).find((f) => f.name === 'cryptopwd-vault.json');
+const blob = () => JSON.parse(vaultFile().content);
+const opens = async (pwd) => { try { return (await C.openWithPassword(pwd, blob())).data; } catch { return null; } };
+const codeOpens = async (c) => { try { return (await C.openWithRecoveryKey(await C.recoveryKey(c), blob())).entries.length > 0; } catch { return false; } };
+const titles = () => [...d().querySelectorAll('#list .item-title')].map((n) => n.textContent);
+const synced = () => waitFor(() => $('sync-dot').dataset.state === 'ok', 'sincronizzato');
+const P1 = 'prima-password-123', P2 = 'seconda-password-456', P3 = 'terza-password-789', P4 = 'quarta-password-000';
+
+async function prompt(value) {
+  await waitFor(() => $('dlg-prompt').open, 'richiesta');
+  fill('p-input', value);
+  $('form-prompt').requestSubmit();
+}
+async function newPassword(p) {
+  await waitFor(() => $('dlg-newpwd').open, 'nuova password');
+  fill('n-new', p); fill('n-new2', p);
+  $('form-newpwd').requestSubmit();
+  await waitFor(() => visible('screen-main'), 'entrato con la nuova password');
+}
+async function createCode(pwd, { first }) {
+  if (!$('dlg-settings').open) $('btn-settings').click();
+  $('s-rec-new').click();
+  if (!first) { await waitFor(() => $('dlg-confirm').open, 'conferma nuovo codice'); $('form-confirm').requestSubmit(); }
+  await prompt(pwd);
+  await waitFor(() => $('dlg-recovery').open, 'codice mostrato');
+  const code = $('r-code').textContent;
+  $('r-ok').click();
+  await waitFor(() => $('dlg-prompt').open && $('p-title').textContent === 'Verifica', 'verifica');
+  await prompt('ZZZZ' === code.slice(-4) ? 'YYYY' : 'ZZZZ');
+  await waitFor(() => !$('p-error').hidden, 'verifica errata');
+  ok('verifica: caratteri sbagliati rifiutati, codice non ancora attivo', !(await codeOpens(code)));
+  await prompt(code.slice(-4).toLowerCase());
+  await waitFor(() => codeOpens(code), 'codice attivo su Drive');
+  $('dlg-settings').close();
+  return code;
+}
+
+try {
+  await deleteDb(); await loadApp();
+  await waitFor(() => visible('screen-setup'), 'setup');
+  fill('create-pwd', P1); fill('create-pwd2', P1); $('create-drive').checked = true;
+  $('form-create').requestSubmit();
+  await waitFor(() => visible('screen-main'), 'principale');
+  $('btn-add').click();
+  fill('e-title', 'Banca'); fill('e-pwd', 'segreto');
+  $('form-edit').requestSubmit();
+  await waitFor(async () => (await opens(P1))?.entries.length === 1, 'voce su Drive');
+
+  const c1 = await createCode(P1, { first: true });
+  ok('codice creato e sincronizzato', C.isRecoveryCode(c1));
+  ok('codice non più presente nella pagina', !d().documentElement.outerHTML.includes(c1));
+
+  // il cambio password non invalida il codice
+  $('btn-settings').click(); $('s-change-pwd').click();
+  fill('c-old', P1); fill('c-new', P2); fill('c-new2', P2);
+  $('form-chpwd').requestSubmit();
+  await waitFor(() => opens(P2), 'nuova password su Drive');
+  ok('dopo il cambio password il codice vale ancora', await codeOpens(c1));
+  $('dlg-settings').close();
+  await synced();
+
+  // password dimenticata, dalla schermata di blocco
+  $('btn-lock').click();
+  await waitFor(() => visible('screen-lock'), 'bloccata');
+  $('btn-forgot').click();
+  await prompt(C.newRecoveryCode());
+  await waitFor(() => !$('p-error').hidden, 'codice errato');
+  ok('codice errato rifiutato', $('p-error').textContent.includes('errato') && !$('dlg-newpwd').open);
+  await prompt(c1.toLowerCase());
+  await waitFor(() => $('dlg-newpwd').open, 'nuova password');
+  $('dlg-newpwd').close();
+  await sleep(200);
+  ok('annullando la nuova password l\'app resta bloccata', visible('screen-lock') && !visible('screen-main'));
+  $('btn-forgot').click();
+  await prompt(c1);
+  await newPassword(P3);
+  ok('recupero: dati ritrovati', titles().includes('Banca'));
+  await waitFor(() => opens(P3), 'Drive aggiornato');
+  ok('recupero: Drive aggiornato senza chiedere la vecchia password', !$('dlg-prompt').open && !(await opens(P2)) && await codeOpens(c1));
+  await synced();
+  $('btn-lock').click();
+  fill('unlock-pwd', P3); $('form-unlock').requestSubmit();
+  await waitFor(() => visible('screen-main'), 'sblocco');
+  ok('la nuova password sblocca l\'app', true);
+
+  // nuovo codice: il precedente non vale più
+  const c2 = await createCode(P3, { first: false });
+  ok('nuovo codice: il vecchio non funziona più', c1 !== c2 && !(await codeOpens(c1)));
+  await synced();
+
+  // telefono nuovo: ripristino da Drive con il solo codice
+  await deleteDb(); await loadApp();
+  await waitFor(() => visible('screen-setup'), 'setup nuovo dispositivo');
+  $('btn-restore').click();
+  await prompt(c2);
+  await newPassword(P4);
+  ok('dispositivo nuovo: ripristino con il codice', titles().includes('Banca'));
+  await waitFor(() => opens(P4), 'Drive con la nuova password');
+  await synced();
+
+  // disattivazione
+  $('btn-settings').click(); $('s-rec-off').click();
+  await waitFor(() => $('dlg-confirm').open, 'conferma');
+  $('form-confirm').requestSubmit();
+  await waitFor(() => !blob().recovery, 'codice tolto da Drive');
+  ok('codice disattivato anche su Drive', !!(await opens(P4)));
+
+  // modifiche contemporanee ai metadati: nessuna va persa
+  {
+    const store = await import('../js/storage.js');
+    await Promise.all([store.patchMeta({ t1: 1 }), store.patchMeta({ t2: 2 }), store.patchMeta({ t3: 3 })]);
+    const m = await store.getMeta();
+    ok('metadati: modifiche contemporanee tutte salvate', m.t1 === 1 && m.t2 === 2 && m.t3 === 3);
+  }
+} catch (e) {
+  log('FAIL ' + e.message);
+  try { log('DEBUG sync=' + $('sync-label').textContent + ' / ' + $('btn-sync').title + ' toast=' + $('toast').textContent + ' dlg=' + [...d().querySelectorAll('dialog[open]')].map((x) => x.id)); } catch {}
+}
+console.log('E2ERESULT ' + results.join(' | '));
+</script>

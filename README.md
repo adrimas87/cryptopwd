@@ -33,6 +33,7 @@ Gestore di password personale, utilizzabile da qualsiasi dispositivo (telefono, 
 - Generatore di password robuste
 - Blocco automatico dopo un periodo di inattività configurabile
 - Cambio della password principale (si propaga a tutti i dispositivi)
+- **Codice di recupero** (Impostazioni → Sicurezza): 28 caratteri casuali da stampare o annotare. Se dimentichi la password principale, "Password dimenticata?" nella schermata di blocco (o "Ripristina da Google Drive" su un dispositivo nuovo) lo accetta e ti fa scegliere una nuova password. Resta valido dopo un cambio password; crearne uno nuovo annulla il precedente.
 - Export di un backup cifrato, import da backup o da CSV (Chrome, Firefox, Bitwarden…)
 
 ---
@@ -107,7 +108,7 @@ Poi apri <http://localhost:8765>.
 | Cosa c'è su Drive e sul dispositivo | solo il blob cifrato più i parametri pubblici (salt, iterazioni) |
 | Pagina | Content-Security-Policy restrittiva, nessuna libreria esterna, nessun `innerHTML` con dati utente |
 
-**La password principale non è recuperabile.** Se la dimentichi, i dati sono persi: scrivila su carta e conservala in un posto sicuro. Ogni tanto esporta anche un backup cifrato (Impostazioni → Esporta backup cifrato).
+**Senza codice di recupero la password principale non è recuperabile.** Se la dimentichi e non hai creato il codice, i dati sono persi. Il codice deriva (HKDF-SHA256) una chiave che apre una seconda copia cifrata dei dati, contenuta nello stesso file del vault; il codice non viene mai salvato, la chiave sta solo dentro il vault cifrato. I backup e le copie vecchie si aprono con il codice valido quando sono stati creati. Scrivi password e codice su carta e conservali in un posto sicuro. Ogni tanto esporta anche un backup cifrato (Impostazioni → Esporta backup cifrato).
 
 ### Casi particolari della sincronizzazione
 
